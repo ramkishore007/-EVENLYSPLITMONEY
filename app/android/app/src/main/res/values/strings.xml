@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">EVENLY</string>
+    <string name="title_activity_main">EVENLY</string>
+    <string name="package_name">in.evenly.app</string>
+    <string name="custom_url_scheme">in.evenly.app</string>
+</resources>

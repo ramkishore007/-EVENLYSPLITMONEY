@@ -1,0 +1,18 @@
+module.exports = {
+  User: require('./User'),
+  Group: require('./Group'),
+  GroupMember: require('./GroupMember'),
+  Expense: require('./Expense'),
+  ExpenseParticipant: require('./ExpenseParticipant'),
+  Payment: require('./Payment'),
+  Settlement: require('./Settlement'),
+  Notification: require('./Notification'),
+  Reward: require('./Reward'),
+  Chat: require('./Chat'),
+  Message: require('./Message'),
+  UserPreference: require('./UserPreference'),
+  ExpenseAuditLog: require('./ExpenseAuditLog'),
+  OtpCode: require('./OtpCode'),
+  Admin: require('./Admin'),
+  AdminAuditLog: require('./AdminAuditLog'),
+};
