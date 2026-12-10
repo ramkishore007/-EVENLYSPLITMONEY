@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # EVENLY – Bill Splits & UPI Settlements
 
 A production money-splitting app for India: **sign in with your mobile number and an OTP**, build groups
@@ -212,3 +213,7 @@ docs/            API.md · DATABASE.md · DEPLOYMENT.md
 * Uploads: type checked by magic bytes (not the extension), 5 MB limit, random file names, receipts never public
 * Group, expense, payment and chat lookups return **404** to outsiders, so private records aren't even revealed to exist
 * CSV export neutralises spreadsheet formulas
+=======
+# -EVENLYSPLITMONEY
+EVENLY – Smart expense splitting application for Android, iOS and Web.
+>>>>>>> c54e0d352053c7a672612cdbe12964147c97eb2c
