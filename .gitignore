@@ -6,3 +6,4 @@ backend/uploads/*
 data/
 *.log
 .DS_Store
+node_modules/
