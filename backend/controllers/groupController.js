@@ -1,7 +1,7 @@
 const crypto = require('crypto');
 const mongoose = require('mongoose');
 const env = require('../config/env');
-const { Group, GroupMember, User, Expense, ExpenseParticipant, Payment, Settlement, UserPreference, Chat } = require('../models');
+const { Group, GroupMember, User, Expense, ExpenseParticipant, Payment, Settlement, UserPreference, Chat, Notification } = require('../models');
 const { asyncHandler, parseWith, badRequest, notFound, conflict } = require('../utils/http');
 const { z, objectId, phone } = require('../utils/validators');
 const { withTransaction } = require('../services/transaction');
@@ -9,6 +9,8 @@ const { requireMember, requireHost, expenseVisibilityFilter } = require('../serv
 const { getGroupLedger, getUserOverview } = require('../services/balanceService');
 const { buildGroupCards } = require('../services/groupSummary');
 const { notify } = require('../services/notificationService');
+const { formatINR } = require('../utils/money');
+const { sniff, saveBuffer, removeStored } = require('../services/fileStorage');
 
 const GROUP_TYPES = ['Trip', 'Home', 'Dining', 'Office', 'Other'];
 const inviteLink = (code) => `${env.appUrl.replace(/\/$/, '')}/join/${code.toLowerCase()}`;
@@ -107,7 +109,8 @@ const getGroup = asyncHandler(async (req, res) => {
     GroupMember.find({ group: group._id, status: 'active' }).populate('user').sort({ joinedAt: 1 }).lean(),
     getGroupLedger(group._id),
     UserPreference.forUser(req.user._id),
-    Chat.findOne({ type: 'group', group: group._id }, '_id').lean(),
+    // groups created before chat existed get their chat on first open
+    Chat.findOneAndUpdate({ type: 'group', group: group._id }, { $setOnInsert: { type: 'group', group: group._id } }, { upsert: true, new: true, projection: '_id' }).lean(),
   ]);
 
   const visibleFilter = { group: group._id, status: 'active', ...expenseVisibilityFilter(req.user._id, isHost) };
@@ -128,6 +131,7 @@ const getGroup = asyncHandler(async (req, res) => {
       name: group.name,
       type: group.type,
       coverImageUrl: group.coverImageUrl || null,
+      ...Group.imageUrls(group),
       inviteCode: group.inviteCode,
       inviteLink: inviteLink(group.inviteCode),
       hostId: String(group.host),
@@ -137,7 +141,7 @@ const getGroup = asyncHandler(async (req, res) => {
       chatId: chat ? String(chat._id) : null,
       createdAt: group.createdAt,
     },
-    members: members.filter((m) => m.user).map((m) => ({ ...User.toPublic(m.user), role: m.role, isYou: String(m.user._id) === uid })),
+    members: members.filter((m) => m.user).map((m) => ({ ...User.toPublic(m.user), role: m.role, isYou: String(m.user._id) === uid, hasUpi: !!m.user.upiId })),
     totalSpentPaise: ledger.totalSpentPaise,
     myNetPaise: ledger.net.get(uid) || 0,
     balances: members
@@ -382,6 +386,129 @@ const removeMember = asyncHandler(async (req, res) => {
   res.json({ ok: true });
 });
 
+/**
+ * GET /api/groups/:id/members/:userId – a member's profile as other members of the SAME group
+ * may see it (tap a member's picture). Includes the UPI ID so people can pay each other; the
+ * phone number is never returned. Outsiders, or a user who isn't in this group, get 404.
+ */
+const memberProfile = asyncHandler(async (req, res) => {
+  const { group } = await requireMember(req.params.id, req.user._id);
+  if (!mongoose.isValidObjectId(req.params.userId)) throw notFound('Member not found');
+  const m = await GroupMember.findOne({ group: group._id, user: req.params.userId, status: 'active' }).populate('user').lean();
+  if (!m || !m.user || m.user.status === 'deleted') throw notFound('Member not found');
+  const uid = String(req.user._id);
+  const theirId = String(m.user._id);
+  const ledger = await getGroupLedger(group._id);
+  const iOwe = ledger.plan.find((e) => e.from === uid && e.to === theirId);
+  const theyOwe = ledger.plan.find((e) => e.from === theirId && e.to === uid);
+  const sharedGroups = await GroupMember.countDocuments({
+    user: m.user._id,
+    status: 'active',
+    group: { $in: (await GroupMember.find({ user: req.user._id, status: 'active' }, 'group').lean()).map((r) => r.group) },
+  });
+  res.json({
+    profile: {
+      ...User.toPublic(m.user),
+      userCode: m.user.userCode || null,
+      upiId: m.user.upiId || null,
+      role: m.role,
+      isYou: theirId === uid,
+      joinedGroupAt: m.joinedAt,
+      sharedGroups,
+      netInGroupPaise: ledger.net.get(theirId) || 0,
+      youOwePaise: iOwe ? iOwe.amountPaise : 0,
+      owesYouPaise: theyOwe ? theyOwe.amountPaise : 0,
+    },
+  });
+});
+
+/** PUT /api/groups/:id/photo and /cover (multipart: image) – host only. JPG/PNG checked by magic bytes. */
+function uploadGroupImage(kind) {
+  const field = kind === 'photo' ? 'photoPath' : 'coverPath';
+  return asyncHandler(async (req, res) => {
+    const { group } = await requireHost(req.params.id, req.user._id);
+    if (!req.file) throw badRequest('Choose a photo to upload');
+    const type = sniff(req.file.buffer, ['image/jpeg', 'image/png']);
+    const name = await saveBuffer('groups', req.file.buffer, type.ext);
+    await Group.updateOne(
+      { _id: group._id },
+      kind === 'cover' ? { $set: { coverPath: `groups/${name}` }, $unset: { coverPreset: 1, coverImageUrl: 1 } } : { $set: { photoPath: `groups/${name}` } }
+    );
+    if (group[field]) await removeStored('groups', group[field].replace(/^groups\//, ''));
+    const fresh = await Group.findById(group._id).lean();
+    const others = (await GroupMember.find({ group: group._id, status: 'active', user: { $ne: req.user._id } }, 'user').lean()).map((m) => m.user);
+    await notify(others, { type: 'group_updated', title: `${group.name} has a new ${kind === 'photo' ? 'group photo' : 'cover photo'}`, body: `${req.user.name || 'The host'} changed it.`, link: `/groups/${group._id}`, data: { groupId: String(group._id) } });
+    res.json(Group.imageUrls(fresh));
+  });
+}
+
+/** DELETE /api/groups/:id/photo and /cover – host only */
+function removeGroupImage(kind) {
+  const field = kind === 'photo' ? 'photoPath' : 'coverPath';
+  return asyncHandler(async (req, res) => {
+    const { group } = await requireHost(req.params.id, req.user._id);
+    const unset = kind === 'cover' ? { [field]: 1, coverImageUrl: 1 } : { [field]: 1 };
+    await Group.updateOne({ _id: group._id }, { $unset: unset });
+    if (group[field]) await removeStored('groups', group[field].replace(/^groups\//, ''));
+    res.json(Group.imageUrls(await Group.findById(group._id).lean()));
+  });
+}
+
+/**
+ * PUT /api/groups/:id/cover-preset { preset } – host picks one of the built-in illustrated covers
+ * (Trip / Home / Dining / Office / Other). Replaces an uploaded cover photo.
+ */
+const setCoverPreset = asyncHandler(async (req, res) => {
+  const { group } = await requireHost(req.params.id, req.user._id);
+  const { preset } = parseWith(z.object({ preset: z.enum(['Trip', 'Home', 'Dining', 'Office', 'Other']) }), req.body);
+  await Group.updateOne({ _id: group._id }, { $set: { coverPreset: preset }, $unset: { coverPath: 1, coverImageUrl: 1 } });
+  if (group.coverPath) await removeStored('groups', group.coverPath.replace(/^groups\//, ''));
+  res.json(Group.imageUrls(await Group.findById(group._id).lean()));
+});
+
+/**
+ * POST /api/groups/:id/members/:userId/request-upi – ask a member who has no UPI ID to add one,
+ * so others can pay them with Google Pay / PhonePe. At most once every 6 hours per person.
+ */
+const requestUpi = asyncHandler(async (req, res) => {
+  const { group } = await requireMember(req.params.id, req.user._id);
+  if (!mongoose.isValidObjectId(req.params.userId) || String(req.params.userId) === String(req.user._id)) throw notFound('Member not found');
+  const m = await GroupMember.findOne({ group: group._id, user: req.params.userId, status: 'active' }).populate('user').lean();
+  if (!m || !m.user || m.user.status === 'deleted') throw notFound('Member not found');
+  if (m.user.upiId) throw conflict(`${m.user.name || 'They'} already added a UPI ID. You can pay now.`, 'HAS_UPI');
+  const recent = await Notification.exists({
+    user: m.user._id, type: 'upi_request', 'data.fromUserId': String(req.user._id), createdAt: { $gt: new Date(Date.now() - 6 * 60 * 60 * 1000) },
+  });
+  if (recent) throw conflict(`You already asked ${m.user.name || 'them'} recently.`, 'ALREADY_ASKED');
+  const ledger = await getGroupLedger(group._id);
+  const owed = ledger.plan.find((e) => e.from === String(req.user._id) && e.to === String(m.user._id));
+  await notify([m.user._id], {
+    type: 'upi_request',
+    title: `${req.user.name || 'A member'} wants to pay you`,
+    body: `${req.user.name || 'A member'} wants to pay you${owed ? ` ${formatINR(owed.amountPaise)}` : ''} for "${group.name}" by UPI. Add your UPI ID in Profile so they can pay with Google Pay or PhonePe.`,
+    link: '/profile',
+    data: { groupId: String(group._id), fromUserId: String(req.user._id) },
+  });
+  res.json({ ok: true });
+});
+
+/** PUT /api/groups/:id/host { userId } – the host hands host rights to another active member */
+const transferHost = asyncHandler(async (req, res) => {
+  const { group } = await requireHost(req.params.id, req.user._id);
+  const { userId } = parseWith(z.object({ userId: objectId }), req.body);
+  if (String(userId) === String(req.user._id)) throw badRequest('You are already the host');
+  const target = await GroupMember.findOne({ group: group._id, user: userId, status: 'active' }).populate('user').lean();
+  if (!target || !target.user || target.user.status !== 'active') throw notFound('Member not found (invited people must sign in first)');
+  await withTransaction(async (session) => {
+    await GroupMember.updateOne({ group: group._id, user: req.user._id }, { $set: { role: 'member' } }, { session });
+    await GroupMember.updateOne({ group: group._id, user: userId }, { $set: { role: 'host' } }, { session });
+    await Group.updateOne({ _id: group._id }, { $set: { host: userId } }, { session });
+  });
+  await notify([userId], { type: 'group_updated', title: `You're now the host of ${group.name}`, body: `${req.user.name || 'The host'} made you the group host. You can now edit expenses and manage members.`, link: `/groups/${group._id}`, data: { groupId: String(group._id) } });
+  res.json({ ok: true, hostId: String(userId) });
+});
+
 module.exports = {
+  memberProfile, uploadGroupImage, removeGroupImage, transferHost, setCoverPreset, requestUpi,
   listGroups, createGroup, getGroup, updateGroup, addMember, addMembersBulk, previewInvite, joinByCode, pinGroup, tracker, settlementSummary, contacts, removeMember, contactIds,
 };

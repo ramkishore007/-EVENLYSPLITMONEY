@@ -1,4 +1,4 @@
-const { GroupMember, UserPreference } = require('../models');
+const { Group, GroupMember, User, UserPreference } = require('../models');
 
 /**
  * Turn the per-group ledgers from balanceService.getUserOverview into group cards,
@@ -14,6 +14,19 @@ async function buildGroupCards(userId, perGroup) {
     UserPreference.forUser(userId),
   ]);
   const countBy = new Map(counts.map((c) => [String(c._id), c.n]));
+  // A few member pictures per card (the first members to join)
+  const memberRows = await GroupMember.find({ group: { $in: groupIds }, status: 'active' }, 'group user joinedAt')
+    .sort({ joinedAt: 1 })
+    .populate('user', 'name phone avatarPath status')
+    .lean();
+  const facesBy = new Map();
+  memberRows.forEach((m) => {
+    if (!m.user || m.user.status === 'deleted') return;
+    const k = String(m.group);
+    const list = facesBy.get(k) || [];
+    if (list.length < 4) list.push(User.toPublic(m.user));
+    facesBy.set(k, list);
+  });
   const pinned = (prefs.pinnedGroups || []).map(String);
 
   const cards = perGroup.map(({ group, ledger, myNetPaise }) => ({
@@ -21,6 +34,8 @@ async function buildGroupCards(userId, perGroup) {
     name: group.name,
     type: group.type,
     coverImageUrl: group.coverImageUrl || null,
+    ...Group.imageUrls(group),
+    memberPreview: facesBy.get(String(group._id)) || [],
     memberCount: countBy.get(String(group._id)) || 0,
     totalSpentPaise: ledger.totalSpentPaise,
     expenseCount: ledger.expenseCount,

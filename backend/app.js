@@ -50,11 +50,13 @@ function createApp() {
   app.use(mongoSanitize);
   if (!env.isProd) app.use(morgan('dev'));
 
-  // Public files: ONLY profile photos (random names). Receipts are never served statically –
+  // Public files: ONLY profile photos and group photos/covers (random names). Receipts are never served statically –
   // they go through GET /api/expenses/:id/attachments/:attId with a privacy check.
   fs.mkdirSync(path.join(env.uploadDir, 'avatars'), { recursive: true });
   fs.mkdirSync(path.join(env.uploadDir, 'receipts'), { recursive: true });
+  fs.mkdirSync(path.join(env.uploadDir, 'groups'), { recursive: true });
   app.use('/uploads/avatars', express.static(path.join(env.uploadDir, 'avatars'), { maxAge: '7d', index: false, dotfiles: 'deny' }));
+  app.use('/uploads/groups', express.static(path.join(env.uploadDir, 'groups'), { maxAge: '7d', index: false, dotfiles: 'deny' }));
 
   app.use('/api', apiLimiter, require('./routes'));
 

@@ -1,32 +1,58 @@
 import { useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
-import { ChevronRight, ListChecks, Lock, MessageCircle, Pin, PinOff, ReceiptText, Scale, UserPlus } from 'lucide-react';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { MessageCircle, ReceiptText, Scale, Users } from 'lucide-react';
+import type { Member, PublicUser } from '../types/api';
 import { Groups, errMsg } from '../services/api';
 import { useAsync } from '../hooks/useAsync';
 import { useSettings } from '../context/SettingsContext';
 import { useToast } from '../context/ToastContext';
 import { usePageMeta } from '../context/PageContext';
-import Avatar from '../components/Avatar';
-import InviteCard from '../components/InviteCard';
-import { ConfirmDialog } from '../components/Modal';
-import ContactPicker, { type PickedContact } from '../components/ContactPicker';
-import { shareText } from '../services/platform';
-import { EmptyState, ErrorState, PageLoader } from '../components/StateViews';
+import { ErrorState, PageLoader } from '../components/StateViews';
+import GroupHero from '../components/group/GroupHero';
+import MemberSheet from '../components/group/MemberSheet';
+import GroupChat from '../components/group/GroupChat';
+import GroupExpenses from '../components/group/GroupExpenses';
+import GroupBalances from '../components/group/GroupBalances';
+import GroupMembers from '../components/group/GroupMembers';
+import PaySheet, { type PayTarget } from '../components/group/PaySheet';
+import AutoReminderSheet from '../components/group/AutoReminderSheet';
 import { inr } from '../utils/money';
-import { fmtShort } from '../utils/date';
-import { badge, btnOutline, btnPrimary, btnSoft, card, cx, pageMain, textMain, textMuted } from '../styles/ui';
+import { btnOutline, btnPrimary, cx, pageMain, textMuted } from '../styles/ui';
 
-/** TASK VIEW 8: Group detail – totals, members, per-person balances, visible expenses, invite, pin, chat */
+const TABS = [
+  { id: 'chat', label: 'Chat', icon: MessageCircle },
+  { id: 'expenses', label: 'Expenses', icon: ReceiptText },
+  { id: 'balances', label: 'Balances', icon: Scale },
+  { id: 'members', label: 'Members', icon: Users },
+] as const;
+type Tab = (typeof TABS)[number]['id'];
+
+/**
+ * TASK VIEW 8: the group page, everything in one place.
+ *   Header – cover photo, group photo (DP), name, totals and member pictures (tap → profile + UPI ID)
+ *   Chat – the live group chat, embedded
+ *   Expenses – splits, receipts, notes and edit history (private expenses stay hidden)
+ *   Balances – member-wise balances, pending payment tracker, confirmations, settlement history,
+ *              UPI payments (Google Pay, PhonePe, Paytm…) and friendly / harsh auto-reminders
+ *   Members – add from contacts, invite link, pin, host controls
+ * `?tab=balances` opens a tab directly (used by reminder notifications).
+ */
 export default function GroupDetail() {
   const { id = '' } = useParams();
   const navigate = useNavigate();
+  const [params, setParams] = useSearchParams();
   const { t } = useSettings();
   const toast = useToast();
-  const { data, error, reload, refresh } = useAsync(() => Groups.get(id), [id]);
-  const [addOpen, setAddOpen] = useState(false);
-  const [invitePrompt, setInvitePrompt] = useState(0);
+  const { data, error, reload, refresh, setData } = useAsync(() => Groups.get(id), [id]);
+  const [member, setMember] = useState<Member | null>(null);
+  const [pay, setPay] = useState<PayTarget | null>(null);
+  const [remindersOpen, setRemindersOpen] = useState(false);
   const g = data && data.group;
   usePageMeta(g ? g.name : t('Group'), g ? `${g.type} · ${data.members.length} members${g.isHost ? ' · You are host' : ''}` : '');
+
+  const requested = params.get('tab') as Tab | null;
+  const tab: Tab = requested && TABS.some((x) => x.id === requested) ? requested : g?.chatId ? 'chat' : 'expenses';
+  const setTab = (next: Tab) => setParams((p) => { p.set('tab', next); return p; }, { replace: true });
 
   if (error) return <main className={pageMain}><ErrorState title="Couldn't open this group" message={error} onRetry={reload} /></main>;
   if (!data || !g) return <PageLoader />;
@@ -41,140 +67,66 @@ export default function GroupDetail() {
     }
   };
 
-  /** Add people picked from the phone's contacts; offer to share the invite with those not on EVENLY yet */
-  const addPicked = async (picked: PickedContact[]) => {
-    if (!data) return;
-    try {
-      const r = await Groups.addMembersBulk(data.group.id, picked.map((p) => ({ name: p.name, phone: p.phone })));
-      setAddOpen(false);
-      toast(`Added ${r.added.length} ${r.added.length === 1 ? 'person' : 'people'}${r.already.length ? ` · ${r.already.length} already in the group` : ''}`);
-      const invited = r.added.filter((a) => a.invited).length;
-      if (invited) setInvitePrompt(invited);
-      refresh();
-    } catch (e) {
-      toast(errMsg(e));
-    }
+  const openPay = (to: Member | PublicUser, amountPaise: number) => {
+    setMember(null);
+    const m = data.members.find((x) => x.id === to.id);
+    setPay({ groupId: g.id, groupName: g.name, to: { ...to, hasUpi: m?.hasUpi }, amountPaise });
   };
 
-  const net = data.myNetPaise;
-  const linkRow = 'min-h-[44px] rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant p-3.5 flex items-center justify-between text-left';
+  const iOwe = data.balances.filter((b) => b.direction === 'you_owe');
+  const settleUp = () => {
+    if (iOwe.length === 1) openPay(iOwe[0].user, iOwe[0].amountPaise);
+    else setTab('balances');
+  };
 
   return (
-    <main className={pageMain}>
-      <div className="flex items-center justify-end gap-2">
-        <button type="button" onClick={togglePin} aria-pressed={g.pinned} className={cx(btnOutline, 'px-3 inline-flex items-center gap-1.5 text-label-sm')}>
-          {g.pinned ? <Pin size={16} className="fill-current" aria-hidden="true" /> : <PinOff size={16} aria-hidden="true" />} {g.pinned ? 'Pinned' : 'Pin group'}
+    <main className={cx(pageMain, '!gap-3')}>
+      <GroupHero
+        data={data}
+        onImages={(urls) => setData({ ...data, group: { ...g, ...urls } })}
+        onMemberTap={setMember}
+      />
+
+      <div className="grid grid-cols-2 gap-2">
+        <button type="button" onClick={() => navigate(`/expenses/new?group=${g.id}`)} className={cx(btnOutline, 'py-2.5 text-label-md')}>{t('Add Expense')}</button>
+        <button type="button" onClick={settleUp} disabled={!iOwe.length} className={cx(btnPrimary, 'py-2.5 text-label-md')}>
+          {iOwe.length ? `${t('Settle up')} · ${inr(iOwe.reduce((a, b) => a + b.amountPaise, 0))}` : 'Nothing to pay'}
         </button>
-        {g.chatId && (
-          <button type="button" onClick={() => navigate(`/chats/${g.chatId}`)} className={cx(btnOutline, 'px-3 inline-flex items-center gap-1.5 text-label-sm')}>
-            <MessageCircle size={16} aria-hidden="true" /> Group chat
+      </div>
+
+      <div role="tablist" aria-label="Group sections" className="sticky top-0 z-10 -mx-page-margin lg:mx-0 px-page-margin lg:px-0 py-1.5 bg-light-surface dark:bg-dark-surface grid grid-cols-4 gap-1">
+        {TABS.map(({ id: tid, label, icon: Icon }) => (
+          <button
+            key={tid}
+            type="button"
+            role="tab"
+            id={`tab-${tid}`}
+            aria-selected={tab === tid}
+            aria-controls={`panel-${tid}`}
+            onClick={() => setTab(tid)}
+            className={cx('min-h-[44px] rounded-full inline-flex items-center justify-center gap-1.5 font-label text-label-sm', tab === tid ? 'bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary' : textMuted)}
+          >
+            <Icon size={15} aria-hidden="true" /> {label}
           </button>
-        )}
+        ))}
       </div>
 
-      <div className={cx(card, 'p-4 flex items-center justify-between')}>
-        <div>
-          <p className={cx('font-body text-body-sm', textMuted)}>{t('Total group spending')}</p>
-          <p className={cx('font-headline text-headline-md tabular-nums', textMain)}>{inr(data.totalSpentPaise)}</p>
-        </div>
-        <div className="text-right">
-          <p className={cx('font-title text-title-md tabular-nums', net > 0 ? 'text-success' : net < 0 ? 'text-light-error dark:text-dark-error' : textMuted)}>{net === 0 ? t('Settled') : inr(net, { sign: true })}</p>
-          {net !== 0 && <p className={cx('font-body text-body-sm', textMuted)}>{net > 0 ? t('owed to you') : t('you owe')}</p>}
-        </div>
+      <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`}>
+        {tab === 'chat' && (g.chatId ? <GroupChat chatId={g.chatId} /> : <p className={cx('font-body text-body-sm', textMuted)}>Chat isn't available for this group.</p>)}
+        {tab === 'expenses' && <GroupExpenses data={data} />}
+        {tab === 'balances' && <GroupBalances data={data} onPay={openPay} onReminders={() => setRemindersOpen(true)} />}
+        {tab === 'members' && <GroupMembers data={data} onChanged={refresh} onMemberTap={setMember} onTogglePin={togglePin} />}
       </div>
 
-      {/* Member Avatars */}
-      <div className={cx(card, 'p-4 flex flex-col gap-3')}>
-        <div className="flex items-center justify-between">
-          <h2 className={cx('font-title text-title-md', textMain)}>{t('Members')} ({data.members.length})</h2>
-          <button type="button" onClick={() => setAddOpen(true)} className={cx(btnSoft, 'px-3 py-1.5 text-label-sm inline-flex items-center gap-1')}><UserPlus size={14} aria-hidden="true" /> Add</button>
-        </div>
-        <div className="flex items-center gap-3 overflow-x-auto pb-1">
-          {data.members.map((m) => (
-            <div key={m.id} className="flex flex-col items-center gap-1 shrink-0 w-14">
-              <Avatar user={m} />
-              <span className={cx('font-label text-label-sm truncate max-w-full', textMain)}>{m.isYou ? 'You' : m.name.split(' ')[0]}</span>
-              {m.role === 'host' && <span className={cx('font-mono text-[10px] leading-none', textMuted)}>HOST</span>}
-              {m.status === 'invited' && <span className={cx('font-mono text-[10px] leading-none', textMuted)}>INVITED</span>}
-            </div>
-          ))}
-        </div>
-      </div>
-
-      {data.expenses.length === 0 && data.hiddenPrivateCount === 0 ? (
-        <EmptyState icon={ReceiptText} title="No expenses yet" body={`This brand-new group has ${inr(0, { decimals: true })} logged. Add the first bill to start splitting.`}>
-          <button type="button" onClick={() => navigate(`/expenses/new?group=${g.id}`)} className={cx(btnPrimary, 'mt-1 px-6 text-label-md')}>Add first expense</button>
-        </EmptyState>
-      ) : (
-        <>
-          {/* Per-Person Balances */}
-          <div className={cx(card, 'p-4 flex flex-col gap-2.5')}>
-            <h2 className={cx('font-title text-title-md', textMain)}>{t('Per-Person Balances')}</h2>
-            {data.balances.map((b, i) => (
-              <div key={b.user.id} className={cx('flex items-center justify-between py-1 gap-2', i && 'border-t border-light-outline-variant dark:border-dark-outline-variant')}>
-                <span className={cx('font-body text-body-md', textMain)}>{b.user.name}</span>
-                {b.direction === 'owes_you' && <span className="font-mono text-body-md text-success tabular-nums">owes you {inr(b.amountPaise, { decimals: true })}</span>}
-                {b.direction === 'you_owe' && (
-                  <button type="button" onClick={() => navigate(`/settle?group=${g.id}&to=${b.user.id}&amount=${b.amountPaise}`)} className="font-mono text-body-md text-light-error dark:text-dark-error tabular-nums underline-offset-2 hover:underline">you owe {inr(b.amountPaise, { decimals: true })}</button>
-                )}
-                {b.direction === 'settled' && <span className={cx('font-mono text-body-md tabular-nums', textMuted)}>Settled ₹0.00</span>}
-              </div>
-            ))}
-          </div>
-
-          {/* Expense List */}
-          <div className={cx(card, 'p-4 flex flex-col gap-2.5')}>
-            <h2 className={cx('font-title text-title-md', textMain)}>{t('Group Expenses')}</h2>
-            {data.expenses.map((e, i) => (
-              <button key={e.id} type="button" onClick={() => navigate(`/expenses/${e.id}`)} className={cx('min-h-[44px] flex items-center justify-between py-1 gap-2 text-left', i && 'border-t border-light-outline-variant dark:border-dark-outline-variant pt-2.5')}>
-                <div className="min-w-0">
-                  <p className={cx('font-body text-body-md flex items-center gap-1.5', textMain)}><span className="truncate">{e.title}</span>{e.isPrivate && <Lock size={13} aria-label="Private" />}</p>
-                  <p className={cx('font-body text-body-sm', textMuted)}>Paid by {e.paidBy.name.split(' ')[0]} · {fmtShort(e.date)}{e.mySharePaise ? ` · your share ${inr(e.mySharePaise)}` : ''}</p>
-                </div>
-                <span className={cx('font-mono text-body-md tabular-nums shrink-0', textMain)}>{inr(e.amountPaise, { decimals: true })}</span>
-              </button>
-            ))}
-            {data.hiddenPrivateCount > 0 && (
-              <p className={cx('font-body text-body-sm pt-2 border-t border-light-outline-variant dark:border-dark-outline-variant inline-flex items-center gap-1.5', textMuted)}>
-                <Lock size={13} aria-hidden="true" /> {data.hiddenPrivateCount} private expense{data.hiddenPrivateCount > 1 ? 's' : ''} between other members {data.hiddenPrivateCount > 1 ? 'are' : 'is'} included in the totals but hidden from you.
-              </p>
-            )}
-          </div>
-        </>
-      )}
-
-      <div className="grid grid-cols-2 gap-3">
-        <button type="button" onClick={() => navigate(`/expenses/new?group=${g.id}`)} className={cx(btnOutline, 'py-3 text-label-md')}>{t('Add Expense')}</button>
-        <button type="button" onClick={() => navigate(`/settle?group=${g.id}`)} className={cx(btnPrimary, 'py-3 text-label-md')}>{t('Settle up')}</button>
-      </div>
-
-      <div className="grid gap-2 md:grid-cols-2">
-        <button type="button" onClick={() => navigate(`/tracker?group=${g.id}`)} className={linkRow}>
-          <span className={cx('font-title text-title-md inline-flex items-center gap-2', textMain)}><ListChecks size={18} aria-hidden="true" /> Pending Payment Tracker</span><ChevronRight size={18} aria-hidden="true" />
-        </button>
-        <button type="button" onClick={() => navigate(`/settlement-summary?group=${g.id}`)} className={linkRow}>
-          <span className={cx('font-title text-title-md inline-flex items-center gap-2', textMain)}><Scale size={18} aria-hidden="true" /> {t('Settlement Summary')}</span><ChevronRight size={18} aria-hidden="true" />
-        </button>
-      </div>
-
-      <InviteCard group={g} />
-      {g.isHost && <p className={cx('font-body text-body-sm text-center', textMuted)}><span className={badge.neutral}>Host</span> You can edit and delete expenses in this group.</p>}
-
-      <ContactPicker
-        open={addOpen}
-        title={`Add to ${g.name}`}
-        excludePhones={[]}
-        onClose={() => setAddOpen(false)}
-        onConfirm={addPicked}
+      <MemberSheet
+        groupId={g.id}
+        member={member}
+        onClose={() => setMember(null)}
+        onPay={openPay}
+        onRemind={() => { setMember(null); setRemindersOpen(true); }}
       />
-      <ConfirmDialog
-        open={invitePrompt > 0}
-        title="Invite them to EVENLY"
-        body={`${invitePrompt} ${invitePrompt === 1 ? 'person isn’t' : 'people aren’t'} on EVENLY yet. They're in the group and will see it as soon as they sign up with their number. Send them the invite link?`}
-        confirmLabel="Share invite"
-        onCancel={() => setInvitePrompt(0)}
-        onConfirm={() => { setInvitePrompt(0); void shareText({ title: `Join ${g.name} on EVENLY`, text: `I added you to "${g.name}" on EVENLY to split expenses. Join here:`, url: g.inviteLink }); }}
-      />
+      <PaySheet target={pay} onClose={() => { setPay(null); refresh(); }} />
+      <AutoReminderSheet groupId={g.id} open={remindersOpen} onClose={() => setRemindersOpen(false)} />
     </main>
   );
 }

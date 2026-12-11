@@ -8,7 +8,7 @@ import { computeSplit } from '../../utils/splits';
 import type { SplitMode, PaymentStatus } from '../../types/api';
 
 export interface DUser { id: string; name: string; phone: string; upiId: string; avatarUrl: string | null; onboardingCompleted: boolean; tourCompleted: boolean; status: 'active' | 'invited' | 'deleted' }
-export interface DGroup { id: string; name: string; type: string; host: string; inviteCode: string; coverImageUrl: string | null; updatedAt: number }
+export interface DGroup { id: string; name: string; type: string; host: string; inviteCode: string; coverImageUrl: string | null; photoUrl?: string | null; coverUrl?: string | null; coverPreset?: 'Trip' | 'Home' | 'Dining' | 'Office' | 'Other' | null; updatedAt: number }
 export interface DMember { group: string; user: string; role: 'host' | 'member'; joinedAt: number }
 export interface DAttachment { id: string; originalName: string; mimeType: 'image/jpeg' | 'image/png' | 'application/pdf'; size: number; blob: Blob }
 export interface DExpense {
@@ -19,7 +19,7 @@ export interface DExpense {
 }
 export interface DPayment {
   id: string; group: string; from: string; to: string; amountPaise: number; resolvedAmountPaise: number | null; method: 'upi' | 'cash';
-  note: string; utr: string | null; status: PaymentStatus; disputeReason: string | null; createdAt: number; date: number;
+  note: string; utr: string | null; status: PaymentStatus; disputeReason: string | null; createdAt: number; date: number; upiIdUsed?: string | null;
 }
 export interface DAudit { id: string; expense: string; actor: string; action: string; changes: { field: string; from: unknown; to: unknown }[]; reason: string | null; at: number }
 export interface DNotification { id: string; user: string; type: string; title: string; body: string; link: string; readAt: number | null; createdAt: number }
@@ -27,7 +27,8 @@ export interface DReward { id: string; user: string; sourceType: 'expense' | 'pa
 export interface DSettlement { id: string; group: string; payment: string; from: string; to: string; amountPaise: number; kind: 'confirmed' | 'resolved'; note: string; settledAt: number }
 export interface DChat { id: string; type: 'group' | 'direct'; group: string | null; members: string[]; lastMessageAt: number; lastMessagePreview: string }
 export interface DMessage { id: string; chat: string; sender: string; text: string; createdAt: number }
-export interface DPrefs { theme: 'light' | 'dark'; language: 'en' | 'ta'; pinnedGroups: string[]; pinnedChats: string[]; notifications: { expenseAdded: boolean; paymentUpdates: boolean; paymentReminders: boolean; chatMessages: boolean }; reminders: { id: string; debtor: string; group: string; frequency: string; tone: string; nextRunAt: number; lastSentAt: number | null; active: boolean }[] }
+export interface DPrefs { theme: 'light' | 'dark'; language: 'en' | 'ta'; pinnedGroups: string[]; pinnedChats: string[]; notifications: { expenseAdded: boolean; paymentUpdates: boolean; paymentReminders: boolean; chatMessages: boolean }; reminders: { id: string; debtor: string; group: string; frequency: string; tone: string; nextRunAt: number; lastSentAt: number | null; active: boolean }[]; autoReminders?: DAutoReminder[] }
+export interface DAutoReminder { group: string; enabled: boolean; afterDays: number; frequency: 'daily' | 'every_2_days' | 'weekly'; tone: 'friendly' | 'firm' | 'escalate'; escalateAfter: number; maxReminders: number }
 
 export interface DemoDB {
   users: DUser[]; groups: DGroup[]; members: DMember[]; expenses: DExpense[]; payments: DPayment[]; audit: DAudit[];

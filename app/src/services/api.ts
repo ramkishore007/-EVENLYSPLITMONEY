@@ -7,8 +7,10 @@ import { http } from './http';
 import type {
   ActivityItem, AuditEntry, Balances, ChatMessage, ChatSummary, Contact, Dashboard, Expense, ExpenseInput,
   GroupCard, GroupDetail, NotificationItem, NotificationPrefs, OcrResult, OtpRequestResult, Payment, Preferences,
-  Providers, ReminderData, RewardsData, SelfUser, SessionPayload, SettlementSummaryData, Tracker, PublicUser, ContactMatch, RazorpayOrder,
+  Providers, ReminderData, CoverPreset, MemberProfile, AutoReminderData, AutoReminderRule, RewardsData, SelfUser, SessionPayload, SettlementSummaryData, Tracker, PublicUser, ContactMatch, RazorpayOrder,
 } from '../types/api';
+
+type GroupImages = { photoUrl: string | null; coverUrl: string | null; coverPreset?: CoverPreset | null };
 
 const d = <T>(p: Promise<AxiosResponse<T>>): Promise<T> => p.then((r) => r.data);
 
@@ -62,6 +64,24 @@ export const Groups = {
   addMembersBulk: (id: string, members: { name?: string; phone: string }[]) =>
     d<{ added: (PublicUser & { invited: boolean })[]; already: PublicUser[]; inviteLink: string }>(http.post(`/groups/${id}/members/bulk`, { members })),
   pin: (id: string, pinned: boolean) => d<{ pinned: boolean }>(http.put(`/groups/${id}/pin`, { pinned })),
+  update: (id: string, body: { name?: string; type?: string }) => d<{ group: { id: string; name: string; type: string } }>(http.patch(`/groups/${id}`, body)),
+  /** Profile of a member of this group (tap a picture): name, EVENLY ID, UPI ID, balance with you */
+  member: (id: string, userId: string) => d<{ profile: MemberProfile }>(http.get(`/groups/${id}/members/${userId}`)),
+  removeMember: (id: string, userId: string) => d<{ ok: boolean }>(http.delete(`/groups/${id}/members/${userId}`)),
+  transferHost: (id: string, userId: string) => d<{ ok: boolean; hostId: string }>(http.put(`/groups/${id}/host`, { userId })),
+  /** Host only. kind 'photo' = group DP, 'cover' = banner */
+  uploadImage: (id: string, kind: 'photo' | 'cover', file: File) => {
+    const fd = new FormData();
+    fd.append('image', file);
+    return d<GroupImages>(http.put(`/groups/${id}/${kind}`, fd));
+  },
+  removeImage: (id: string, kind: 'photo' | 'cover') => d<GroupImages>(http.delete(`/groups/${id}/${kind}`)),
+  /** Host only: use one of the built-in illustrated covers instead of a photo */
+  setCoverPreset: (id: string, preset: CoverPreset) => d<GroupImages>(http.put(`/groups/${id}/cover-preset`, { preset })),
+  /** Ask a member who has no UPI ID to add one (they get a notification) */
+  requestUpi: (id: string, userId: string) => d<{ ok: boolean }>(http.post(`/groups/${id}/members/${userId}/request-upi`)),
+  autoReminder: (id: string) => d<AutoReminderData>(http.get(`/groups/${id}/auto-reminder`)),
+  saveAutoReminder: (id: string, rule: AutoReminderRule) => d<AutoReminderData>(http.put(`/groups/${id}/auto-reminder`, rule)),
   tracker: (id: string) => d<Tracker>(http.get(`/groups/${id}/tracker`)),
   summary: (id: string) => d<SettlementSummaryData>(http.get(`/groups/${id}/settlement-summary`)),
   invite: (code: string) => d<{ group: { id: string; name: string; type: string; memberCount: number; hostName: string }; alreadyMember: boolean }>(http.get(`/groups/invite/${code}`)),
@@ -80,10 +100,12 @@ export const Expenses = {
 
 export const Payments = {
   balances: () => d<Balances>(http.get('/balances')),
-  intent: (body: { groupId: string; toUserId: string; amount: string; note: string }) => d<{ payment: Payment }>(http.post('/payments/intent', body)),
+  /** payeeUpiId: only when the receiver has no UPI ID and the payer enters the one they know */
+  intent: (body: { groupId: string; toUserId: string; amount: string; note: string; payeeUpiId?: string }) => d<{ payment: Payment }>(http.post('/payments/intent', body)),
   cash: (body: { groupId: string; toUserId: string; amount: string; note: string }) => d<{ payment: Payment }>(http.post('/payments/cash', body)),
   get: (id: string) => d<{ payment: Payment }>(http.get(`/payments/${id}`)),
-  submit: (id: string, utr: string) => d<{ payment: Payment }>(http.post(`/payments/${id}/submit`, { utr })),
+  /** "I've paid" after returning from the UPI app; the 12-digit UTR is optional */
+  submit: (id: string, utr?: string) => d<{ payment: Payment }>(http.post(`/payments/${id}/submit`, utr ? { utr } : {})),
   confirm: (id: string) => d<{ payment: Payment }>(http.post(`/payments/${id}/confirm`)),
   dispute: (id: string, reason: string) => d<{ payment: Payment }>(http.post(`/payments/${id}/dispute`, { reason })),
   resolve: (id: string, amount: string, note?: string) => d<{ payment: Payment }>(http.post(`/payments/${id}/resolve`, { amount, note })),

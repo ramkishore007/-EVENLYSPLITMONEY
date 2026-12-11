@@ -38,7 +38,15 @@ Apps send `X-Client-Platform: web | android | ios`; it is recorded as the regist
 |---|---|---|---|
 | GET | `/groups` | – | Cards with `myNetPaise`, `pinned` (pinned first) |
 | POST | `/groups` | `{ name, type, members:[{name?,phone}], memberIds:[] }` | Creator becomes **host** |
-| GET | `/groups/:id` | – | Members, per-person balances, **visible** expenses, `hiddenPrivateCount`, invite link |
+| GET | `/groups/:id` | – | Members (with `hasUpi`), per-person balances, **visible** expenses, `hiddenPrivateCount`, invite link, `photoUrl`, `coverUrl`, `chatId` |
+| GET | `/groups/:id/members/:userId` | – | Profile of a member of the same group: name, photo, `userCode`, **`upiId`**, role, `youOwePaise` / `owesYouPaise`. Never the phone number. 404 to outsiders |
+| PUT / DELETE | `/groups/:id/photo` | multipart `image` (JPG/PNG ≤ 5 MB, magic bytes checked) | Host only. Group photo (DP) → `{ photoUrl, coverUrl }` |
+| PUT / DELETE | `/groups/:id/cover` | multipart `image` | Host only. Cover banner, a separate image from the DP |
+| PUT | `/groups/:id/cover-preset` | `{ preset: Trip\|Home\|Dining\|Office\|Other }` | Host only. Use a built-in illustrated cover (replaces an uploaded cover photo). Group cards on Home / Groups show `photoUrl`, `coverUrl`, `coverPreset` and `memberPreview` |
+| POST | `/groups/:id/members/:userId/request-upi` | – | Ask a member with no UPI ID to add one (notification). Once per 6 h per person; 409 if they already have one |
+| PUT | `/groups/:id/host` | `{ userId }` | Host only. Hands host rights to another active member |
+| GET | `/groups/:id/auto-reminder` | – | My automatic-reminder rule for this group, message previews (friendly / firm) and everyone who owes me: days unpaid, reminders sent, next reminder |
+| PUT | `/groups/:id/auto-reminder` | `{ enabled, afterDays 1–60, frequency: daily\|every_2_days\|weekly, tone: friendly\|firm\|escalate, escalateAfter, maxReminders 1–20 }` | Remind anyone who still owes me after `afterDays` days. The reminder job checks every 15 min, never 9 pm – 9 am IST, and skips debts with a payment awaiting confirmation |
 | PATCH | `/groups/:id` | `{ name?, type? }` | Host only |
 | POST | `/groups/:id/members` | `{ phone, name? }` or `{ userId }` | Any member |
 | POST | `/groups/:id/members/bulk` | `{ members:[{ phone, name? }] }` (≤ 100) | Add from contacts. Unknown numbers become *invited* users who see the group when they sign in with that number → `{ added:[{…, invited}], already:[], inviteLink }` |
@@ -80,8 +88,8 @@ Expense body:
 | POST | `/payments/razorpay/order` | `{ groupId, toUserId, amount, note }` | **Online payment.** Creates a Razorpay order and a `razorpay` payment (`initiated`) → `{ payment, checkout:{ key, orderId, amount, currency, name, description, prefill, notes } }` for Razorpay Checkout. 501 `RAZORPAY_NOT_CONFIGURED` |
 | POST | `/payments/razorpay/verify` | `{ paymentId, razorpayOrderId, razorpayPaymentId, razorpaySignature }` | Checks the HMAC signature, fetches the payment from Razorpay, captures it if only authorised, then confirms in one transaction (settlement, reward, notifications). Idempotent |
 | POST | `/payments/razorpay/:id/failed` | `{ reason? }` | Payer reports a failed / closed checkout → `failed` |
-| POST | `/payments/intent` | `{ groupId, toUserId, amount, note }` | Status `initiated`. Returns `upiUrl` (`upi://pay?...`). 422 `RECIPIENT_NO_UPI` |
-| POST | `/payments/:id/submit` | `{ utr }` (12 digits) | → `awaiting_confirmation`; notifies the receiver. A duplicate UTR returns 409 |
+| POST | `/payments/intent` | `{ groupId, toUserId, amount, note, payeeUpiId? }` | Status `initiated`. Returns `upiUrl` (`upi://pay?...`), which the app opens in Google Pay / PhonePe / Paytm. `payeeUpiId`: a UPI ID the payer enters when the receiver has none. 422 `RECIPIENT_NO_UPI` |
+| POST | `/payments/:id/submit` | `{ utr? }` (12 digits, optional) | "I've paid" after returning from the UPI app → `awaiting_confirmation`; notifies the receiver, who confirms. A duplicate UTR returns 409 |
 | POST | `/payments/cash` | `{ groupId, toUserId, amount, note }` | "Mark Paid" → `awaiting_confirmation` |
 | POST | `/payments/:id/confirm` | – | **Receiver only** → `confirmed`. Settlement and reward are written in one transaction |
 | POST | `/payments/:id/dispute` | `{ reason }` | Receiver only → `disputed` |

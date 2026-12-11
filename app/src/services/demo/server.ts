@@ -3,7 +3,7 @@
  * It applies the same rules (exact splits, privacy, host-only edits, receiver confirmation,
  * one-time rewards) so the demo behaves like the real app. Nothing is persisted.
  */
-import { createDemoDB, defaultPrefs, REWARD_COINS, REWARD_THRESHOLD_PAISE, type DemoDB, type DExpense, type DPayment, type DUser } from './data';
+import { createDemoDB, defaultPrefs, type DAutoReminder, REWARD_COINS, REWARD_THRESHOLD_PAISE, type DemoDB, type DExpense, type DPayment, type DUser } from './data';
 import { computeSplit } from '../../utils/splits';
 import { computeNetBalances, computePairwiseCount, simplifyDebts } from '../../utils/ledger';
 import { tryPaise, inr } from '../../utils/money';
@@ -35,6 +35,7 @@ function loadDB(): DemoDB {
     if (raw) {
       const saved = JSON.parse(raw) as DemoDB;
       saved.users.forEach((u) => { if (u.avatarUrl?.startsWith('blob:')) u.avatarUrl = null; });
+      saved.groups.forEach((g) => { if (g.photoUrl?.startsWith('blob:')) g.photoUrl = null; if (g.coverUrl?.startsWith('blob:')) g.coverUrl = null; });
       return saved;
     }
   } catch { /* corrupt or unavailable → fresh demo */ }
@@ -60,6 +61,12 @@ const prefs = (uid: string) => (db.prefs[uid] ||= defaultPrefs());
 const memberOf = (gid: string, uid: string) => db.members.find((m) => m.group === gid && m.user === uid);
 const groupMembers = (gid: string) => db.members.filter((m) => m.group === gid).sort((a, b) => a.joinedAt - b.joinedAt);
 const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
+
+/** Group photo, cover photo, or the built-in cover illustration the host picked */
+function groupImages(g: { photoUrl?: string | null; coverUrl?: string | null; coverImageUrl: string | null; coverPreset?: string | null }) {
+  const coverUrl = g.coverUrl || g.coverImageUrl || null;
+  return { photoUrl: g.photoUrl || null, coverUrl, coverPreset: coverUrl ? null : g.coverPreset || null };
+}
 
 function requireMember(gid: string, uid: string) {
   const g = db.groups.find((x) => x.id === gid);
@@ -95,7 +102,7 @@ function groupCards(uid: string) {
   return db.members.filter((m) => m.user === uid).map((m) => {
     const g = db.groups.find((x) => x.id === m.group)!;
     const L = ledger(g.id);
-    return { id: g.id, name: g.name, type: g.type, coverImageUrl: g.coverImageUrl, memberCount: groupMembers(g.id).length, totalSpentPaise: L.total, expenseCount: L.count, myNetPaise: L.net.get(uid) || 0, pinned: pinned.includes(g.id), isHost: m.role === 'host', updatedAt: g.updatedAt };
+    return { id: g.id, name: g.name, type: g.type, coverImageUrl: g.coverImageUrl, ...groupImages(g), memberPreview: groupMembers(g.id).slice(0, 4).map((x) => pub(userById(x.user))).filter(Boolean), memberCount: groupMembers(g.id).length, totalSpentPaise: L.total, expenseCount: L.count, myNetPaise: L.net.get(uid) || 0, pinned: pinned.includes(g.id), isHost: m.role === 'host', updatedAt: g.updatedAt };
   }).sort((a, b) => (a.pinned !== b.pinned ? (a.pinned ? -1 : 1) : a.pinned ? pinned.indexOf(a.id) - pinned.indexOf(b.id) : b.updatedAt - a.updatedAt));
 }
 
@@ -115,10 +122,11 @@ const groupName = (gid: string) => db.groups.find((g) => g.id === gid)?.name || 
 const paymentDate = (p: DPayment) => new Date(p.date).toISOString();
 function paymentOut(p: DPayment) {
   const to = userById(p.to);
-  const upiUrl = p.status === 'initiated' && to?.upiId
-    ? `upi://pay?${new URLSearchParams({ pa: to.upiId, pn: to.name, am: (p.amountPaise / 100).toFixed(2), cu: 'INR', tn: p.note.slice(0, 80), tr: `EVN${p.id}` }).toString()}`
+  const payTo = p.upiIdUsed || to?.upiId || null;
+  const upiUrl = p.status === 'initiated' && payTo
+    ? `upi://pay?${new URLSearchParams({ pa: payTo, pn: to?.name || 'EVENLY member', am: (p.amountPaise / 100).toFixed(2), cu: 'INR', tn: p.note.slice(0, 80), tr: `EVN${p.id}` }).toString()}`
     : null;
-  return { id: p.id, groupId: p.group, groupName: groupName(p.group), from: pub(userById(p.from)), to: pub(to), toUpiId: to?.upiId || null, amountPaise: p.amountPaise, resolvedAmountPaise: p.resolvedAmountPaise, method: p.method, note: p.note, utr: p.utr, status: p.status, disputeReason: p.disputeReason, date: paymentDate(p), upiUrl };
+  return { id: p.id, groupId: p.group, groupName: groupName(p.group), from: pub(userById(p.from)), to: pub(to), toUpiId: payTo, amountPaise: p.amountPaise, resolvedAmountPaise: p.resolvedAmountPaise, method: p.method, note: p.note, utr: p.utr, status: p.status, disputeReason: p.disputeReason, date: paymentDate(p), upiUrl };
 }
 
 function expenseOut(e: DExpense, uid: string, isHost: boolean) {
@@ -292,8 +300,8 @@ on('GET', '/groups/:id', ({ uid, params }) => {
   L.plan.forEach((e) => { if (e.to === uid) rel.set(e.from, { direction: 'owes_you', amountPaise: e.amountPaise }); if (e.from === uid) rel.set(e.to, { direction: 'you_owe', amountPaise: e.amountPaise }); });
   const members = groupMembers(g.id);
   return {
-    group: { id: g.id, name: g.name, type: g.type, coverImageUrl: g.coverImageUrl, inviteCode: g.inviteCode, inviteLink: `${location.origin}/join/${g.inviteCode.toLowerCase()}`, hostId: g.host, isHost, myRole: isHost ? 'host' : 'member', pinned: prefs(uid).pinnedGroups.includes(g.id), chatId: `chat-${g.id}` },
-    members: members.map((m) => ({ ...pub(userById(m.user)), role: m.role, isYou: m.user === uid })),
+    group: { id: g.id, name: g.name, type: g.type, coverImageUrl: g.coverImageUrl, ...groupImages(g), inviteCode: g.inviteCode, inviteLink: `${location.origin}/join/${g.inviteCode.toLowerCase()}`, hostId: g.host, isHost, myRole: isHost ? 'host' : 'member', pinned: prefs(uid).pinnedGroups.includes(g.id), chatId: `chat-${g.id}` },
+    members: members.map((m) => ({ ...pub(userById(m.user)), role: m.role, isYou: m.user === uid, hasUpi: !!userById(m.user)?.upiId })),
     totalSpentPaise: L.total,
     myNetPaise: L.net.get(uid) || 0,
     balances: members.filter((m) => m.user !== uid).map((m) => ({ user: pub(userById(m.user)), ...(rel.get(m.user) || { direction: 'settled', amountPaise: 0 }) })),
@@ -333,6 +341,138 @@ on('PUT', '/groups/:id/pin', ({ uid, params, body }) => {
   p.pinnedGroups = p.pinnedGroups.filter((x) => x !== params[0]);
   if (body.pinned) p.pinnedGroups.push(params[0]);
   return { pinned: !!body.pinned };
+});
+/* ── Group page: member profile, photos, host controls, automatic reminders ── */
+on('GET', '/groups/:id/members/:userId', ({ uid, params }) => {
+  const { g } = requireMember(params[0], uid);
+  const m = memberOf(g.id, params[1]);
+  const u = userById(params[1]);
+  if (!m || !u || u.status === 'deleted') fail(404, 'Member not found', 'NOT_FOUND');
+  const L = ledger(g.id);
+  const mine = new Set(db.members.filter((x) => x.user === uid).map((x) => x.group));
+  return {
+    profile: {
+      ...pub(u), userCode: `EVN-${u!.id.toUpperCase().padStart(8, '0').slice(-8)}`, upiId: u!.upiId || null, role: m!.role, isYou: u!.id === uid,
+      joinedGroupAt: m!.joinedAt ? new Date(m!.joinedAt).toISOString() : null, sharedGroups: db.members.filter((x) => x.user === u!.id && mine.has(x.group)).length,
+      netInGroupPaise: L.net.get(u!.id) || 0,
+      youOwePaise: L.plan.find((e) => e.from === uid && e.to === u!.id)?.amountPaise || 0,
+      owesYouPaise: L.plan.find((e) => e.from === u!.id && e.to === uid)?.amountPaise || 0,
+    },
+  };
+});
+(['photo', 'cover'] as const).forEach((kind) => {
+  on('PUT', `/groups/:id/${kind}`, ({ uid, params, files }) => {
+    const { g, isHost } = requireMember(params[0], uid);
+    if (!isHost) fail(403, 'Only the group host can do this', 'FORBIDDEN');
+    const f = files[0];
+    if (!f || !['image/jpeg', 'image/png'].includes(f.type)) fail(400, 'Choose a JPG or PNG photo');
+    if (kind === 'photo') g.photoUrl = URL.createObjectURL(f); else { g.coverUrl = URL.createObjectURL(f); g.coverPreset = null; }
+    return groupImages(g);
+  });
+  on('DELETE', `/groups/:id/${kind}`, ({ uid, params }) => {
+    const { g, isHost } = requireMember(params[0], uid);
+    if (!isHost) fail(403, 'Only the group host can do this', 'FORBIDDEN');
+    if (kind === 'photo') g.photoUrl = null; else { g.coverUrl = null; g.coverImageUrl = null; }
+    return groupImages(g);
+  });
+});
+on('PUT', '/groups/:id/cover-preset', ({ uid, params, body }) => {
+  const { g, isHost } = requireMember(params[0], uid);
+  if (!isHost) fail(403, 'Only the group host can do this', 'FORBIDDEN');
+  const preset = str(body.preset) as 'Trip' | 'Home' | 'Dining' | 'Office' | 'Other';
+  if (!['Trip', 'Home', 'Dining', 'Office', 'Other'].includes(preset)) fail(400, 'preset: invalid');
+  Object.assign(g, { coverPreset: preset, coverUrl: null, coverImageUrl: null });
+  return groupImages(g);
+});
+on('POST', '/groups/:id/members/:userId/request-upi', ({ me, params }) => {
+  const { g } = requireMember(params[0], me.id);
+  const u = userById(params[1]);
+  if (!u || !memberOf(g.id, u.id) || u.id === me.id) fail(404, 'Member not found', 'NOT_FOUND');
+  if (u!.upiId) fail(409, `${u!.name} already added a UPI ID. You can pay now.`, 'HAS_UPI');
+  notify([u!.id], { type: 'upi_request', title: `${me.name} wants to pay you`, body: `${me.name} wants to pay you for "${g.name}" by UPI. Add your UPI ID in Profile so they can pay with Google Pay or PhonePe.`, link: '/profile' });
+  return { ok: true };
+});
+on('PATCH', '/groups/:id', ({ uid, params, body }) => {
+  const { g, isHost } = requireMember(params[0], uid);
+  if (!isHost) fail(403, 'Only the group host can do this', 'FORBIDDEN');
+  const name = str(body.name);
+  if (body.name !== undefined && name.length < 2) fail(400, 'Please enter a group name (at least 2 characters).');
+  if (name) g.name = name.slice(0, 60);
+  return { group: { id: g.id, name: g.name, type: g.type } };
+});
+on('PUT', '/groups/:id/host', ({ uid, params, body }) => {
+  const { g, isHost } = requireMember(params[0], uid);
+  if (!isHost) fail(403, 'Only the group host can do this', 'FORBIDDEN');
+  const target = memberOf(g.id, str(body.userId));
+  if (!target || userById(target.user)?.status !== 'active') fail(404, 'Member not found (invited people must sign in first)');
+  memberOf(g.id, uid)!.role = 'member';
+  target!.role = 'host';
+  g.host = target!.user;
+  notify([target!.user], { type: 'group_updated', title: `You're now the host of ${g.name}`, body: 'You can now edit expenses and manage members.', link: `/groups/${g.id}` });
+  return { ok: true, hostId: target!.user };
+});
+on('DELETE', '/groups/:id/members/:userId', ({ uid, params }) => {
+  const { g, isHost } = requireMember(params[0], uid);
+  if (!isHost) fail(403, 'Only the group host can do this', 'FORBIDDEN');
+  if (params[1] === uid) fail(400, 'The host cannot remove themself');
+  if ((ledger(g.id).net.get(params[1]) || 0) !== 0) fail(409, 'This member still has an outstanding balance in the group', 'BALANCE_OUTSTANDING');
+  const i = db.members.findIndex((m) => m.group === g.id && m.user === params[1]);
+  if (i < 0) fail(404, 'Member not found');
+  db.members.splice(i, 1);
+  return { ok: true };
+});
+
+const AUTO_DEFAULT: Omit<DAutoReminder, 'group'> = { enabled: false, afterDays: 3, frequency: 'every_2_days', tone: 'friendly', escalateAfter: 2, maxReminders: 5 };
+const DAY = 24 * 60 * 60 * 1000;
+const autoText = (tone: 'friendly' | 'firm', name: string, amount: number, group: string, days: number, count = 1) => (tone === 'firm'
+  ? `Hi ${name}, your ${inr(amount, { decimals: true })} share for ${group} has been unpaid for ${days} day${days === 1 ? '' : 's'}${count > 1 ? ` (reminder ${count})` : ''}. Please pay today via UPI (Google Pay, PhonePe or any UPI app) so the group can be settled.`
+  : `Hey ${name}! Just a friendly reminder about your ${inr(amount, { decimals: true })} share for ${group} (pending ${days} day${days === 1 ? '' : 's'}). Pay with Google Pay, PhonePe or any UPI app whenever you can. Thanks! 🙏`);
+// The demo has no background job, so it shows the schedule but never sends automatic reminders.
+/** Demo estimate of how long a debt has been open: oldest shared expense since the debtor last paid. */
+function debtSince(gid: string, debtor: string) {
+  const paid = db.payments.filter((p) => p.group === gid && p.from === debtor && ['confirmed', 'resolved'].includes(p.status)).map((p) => p.date);
+  const after = paid.length ? Math.max(...paid) : 0;
+  const ex = db.expenses.filter((e) => e.group === gid && e.status === 'active' && e.paidBy !== debtor && e.shares.some((s) => s.userId === debtor) && e.createdAt > after);
+  return ex.length ? Math.min(...ex.map((e) => e.createdAt)) : now();
+}
+function autoData(gid: string, me: DUser) {
+  const p = prefs(me.id);
+  const saved = (p.autoReminders || []).find((r) => r.group === gid);
+  const rule: Omit<DAutoReminder, 'group'> = saved
+    ? { enabled: saved.enabled, afterDays: saved.afterDays, frequency: saved.frequency, tone: saved.tone, escalateAfter: saved.escalateAfter, maxReminders: saved.maxReminders }
+    : AUTO_DEFAULT;
+  const overdue = ledger(gid).plan.filter((e) => e.to === me.id).map((e) => {
+    const since = debtSince(gid, e.from);
+    const pend = db.payments.filter((x) => x.group === gid && x.from === e.from && x.to === me.id && ['awaiting_confirmation', 'disputed'].includes(x.status)).reduce((a, x) => a + x.amountPaise, 0);
+    const first = since + rule.afterDays * DAY;
+    return {
+      debtor: pub(userById(e.from)), amountPaise: e.amountPaise, awaitingConfirmationPaise: pend,
+      daysUnpaid: Math.max(0, Math.floor((now() - since) / DAY)), remindersSent: 0, lastSentAt: null,
+      nextReminderAt: rule.enabled ? new Date(Math.max(first, now())).toISOString() : null,
+    };
+  });
+  const name = groupName(gid);
+  return {
+    rule,
+    previews: {
+      friendly: { title: `Reminder from ${me.name}`, body: autoText('friendly', 'Arjun', 85000, name, rule.afterDays) },
+      firm: { title: `Payment overdue: ₹850.00 to ${me.name}`, body: autoText('firm', 'Arjun', 85000, name, rule.afterDays, 2) },
+    },
+    overdue,
+  };
+}
+on('GET', '/groups/:id/auto-reminder', ({ me, params }) => { requireMember(params[0], me.id); return autoData(params[0], me); });
+on('PUT', '/groups/:id/auto-reminder', ({ me, params, body }) => {
+  requireMember(params[0], me.id);
+  const n = (v: unknown, min: number, max: number, field: string) => { const x = Number(v); if (!Number.isInteger(x) || x < min || x > max) fail(400, `${field}: must be between ${min} and ${max}`); return x; };
+  const freq = str(body.frequency) as DAutoReminder['frequency'];
+  const tone = str(body.tone) as DAutoReminder['tone'];
+  if (!['daily', 'every_2_days', 'weekly'].includes(freq)) fail(400, 'frequency: invalid');
+  if (!['friendly', 'firm', 'escalate'].includes(tone)) fail(400, 'tone: invalid');
+  const rule: DAutoReminder = { group: params[0], enabled: !!body.enabled, afterDays: n(body.afterDays, 1, 60, 'afterDays'), frequency: freq, tone, escalateAfter: n(body.escalateAfter ?? 2, 1, 10, 'escalateAfter'), maxReminders: n(body.maxReminders, 1, 20, 'maxReminders') };
+  const p = prefs(me.id);
+  p.autoReminders = [...(p.autoReminders || []).filter((r) => r.group !== params[0]), rule];
+  return autoData(params[0], me);
 });
 const trackerRow = (p: DPayment) => ({ id: p.id, from: pub(userById(p.from)), to: pub(userById(p.to)), amountPaise: p.amountPaise, resolvedAmountPaise: p.resolvedAmountPaise, status: p.status, method: p.method, note: p.note, utr: p.utr, disputeReason: p.disputeReason, date: paymentDate(p) });
 on('GET', '/groups/:id/tracker', ({ uid, params }) => {
@@ -468,10 +608,12 @@ function newPayment(uid: string, body: Record<string, unknown>, method: 'upi' | 
   if (available <= 0) fail(409, 'Nothing left to pay to this member right now (payments may be awaiting confirmation).', 'NOTHING_OUTSTANDING');
   if (amount! > available) fail(400, `You can pay at most ${inr(available, { decimals: true })} to this member in this group.`, 'AMOUNT_TOO_HIGH');
   if (method === 'upi') {
-    if (!userById(to)?.upiId) fail(422, `${userById(to)?.name} has not added a UPI ID yet. Use "Mark Paid" for cash.`, 'RECIPIENT_NO_UPI');
+    const typed = str(body.payeeUpiId);
+    if (typed && !/^[a-zA-Z0-9.\-_]{2,256}@[a-zA-Z][a-zA-Z0-9.\-]{1,64}$/.test(typed)) fail(400, 'Enter a valid UPI ID, e.g. name@okicici');
+    if (!userById(to)?.upiId && !typed) fail(422, `${userById(to)?.name} has not added a UPI ID yet. Use "Mark Paid" for cash.`, 'RECIPIENT_NO_UPI');
     db.payments.filter((p) => p.group === gid && p.from === uid && p.to === to && p.status === 'initiated').forEach((p) => { p.status = 'cancelled'; });
   }
-  const p: DPayment = { id: id('p'), group: gid, from: uid, to, amountPaise: amount!, resolvedAmountPaise: null, method, note, utr: null, status: method === 'cash' ? 'awaiting_confirmation' : 'initiated', disputeReason: null, createdAt: now(), date: now() };
+  const p: DPayment = { id: id('p'), group: gid, from: uid, to, amountPaise: amount!, resolvedAmountPaise: null, method, note, utr: null, status: method === 'cash' ? 'awaiting_confirmation' : 'initiated', disputeReason: null, createdAt: now(), date: now(), upiIdUsed: method === 'upi' ? userById(to)?.upiId || str(body.payeeUpiId) || null : null };
   db.payments.push(p);
   return p;
 }
@@ -496,10 +638,10 @@ on('POST', '/payments/:id/submit', ({ me, params, body }) => {
   const p = payee(me.id, params[0], 'from');
   needStatus(p, 'initiated', 'This payment can no longer be submitted.');
   const utr = str(body.utr);
-  if (!/^\d{12}$/.test(utr)) fail(400, 'Enter a valid 12-digit numeric UPI reference ID.', 'VALIDATION_ERROR');
-  if (db.payments.some((x) => x.utr === utr)) fail(409, 'This UPI reference ID has already been used.', 'DUPLICATE');
-  Object.assign(p, { utr, status: 'awaiting_confirmation', date: now() });
-  notify([p.to], { type: 'payment_awaiting_confirmation', title: 'Confirm a payment', body: `${me.name} says they paid you ${inr(p.amountPaise, { decimals: true })} via UPI (Ref ${utr}).`, link: '/balances' });
+  if (utr && !/^\d{12}$/.test(utr)) fail(400, 'Enter a valid 12-digit numeric UPI reference ID.', 'VALIDATION_ERROR');
+  if (utr && db.payments.some((x) => x.utr === utr)) fail(409, 'This UPI reference ID has already been used.', 'DUPLICATE');
+  Object.assign(p, { utr: utr || null, status: 'awaiting_confirmation', date: now() });
+  notify([p.to], { type: 'payment_awaiting_confirmation', title: 'Confirm a payment', body: `${me.name} says they paid you ${inr(p.amountPaise, { decimals: true })} via UPI${utr ? ` (Ref ${utr})` : ''}.`, link: '/balances' });
   return { payment: paymentOut(p) };
 });
 function settleIt(p: DPayment, counted: number, kind: 'confirmed' | 'resolved') {

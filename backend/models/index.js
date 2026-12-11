@@ -11,6 +11,7 @@ module.exports = {
   Chat: require('./Chat'),
   Message: require('./Message'),
   UserPreference: require('./UserPreference'),
+  ReminderState: require('./ReminderState'),
   ExpenseAuditLog: require('./ExpenseAuditLog'),
   OtpCode: require('./OtpCode'),
   Admin: require('./Admin'),

@@ -1,7 +1,7 @@
 const mongoose = require('mongoose');
 const { Payment, Settlement, User, Group, GroupMember } = require('../models');
 const { asyncHandler, parseWith, badRequest, notFound, conflict, HttpError } = require('../utils/http');
-const { z, objectId, rupees, note } = require('../utils/validators');
+const { z, objectId, rupees, note, upiId } = require('../utils/validators');
 const { toPaise, formatINR, paiseToRupeeString } = require('../utils/money');
 const { withTransaction } = require('../services/transaction');
 const { requireMember } = require('../services/groupAccess');
@@ -21,13 +21,15 @@ async function serialize(p) {
   const by = new Map(users.map((u) => [String(u._id), u]));
   const group = await Group.findById(p.group, 'name').lean();
   const to = by.get(String(p.to));
+  // The UPI ID this payment goes to: the receiver's own, or the one the payer entered for them
+  const payTo = p.upiIdUsed || (to && to.upiId) || null;
   return {
     id: String(p._id),
     groupId: String(p.group),
     groupName: group ? group.name : '',
     from: User.toPublic(by.get(String(p.from))),
     to: User.toPublic(to),
-    toUpiId: to && to.upiId ? to.upiId : null,
+    toUpiId: payTo,
     amountPaise: p.amountPaise,
     resolvedAmountPaise: p.resolvedAmountPaise ?? null,
     method: p.method,
@@ -41,7 +43,7 @@ async function serialize(p) {
     disputedAt: p.disputedAt || null,
     resolvedAt: p.resolvedAt || null,
     history: (p.history || []).map((h) => ({ status: h.status, by: String(h.by), at: h.at, note: h.note })),
-    upiUrl: p.status === 'initiated' && p.method === 'upi' && to && to.upiId ? buildUpiUrl({ upiId: to.upiId, name: to.name, amountPaise: p.amountPaise, note: p.note, ref: `EVN${p._id}` }) : null,
+    upiUrl: p.status === 'initiated' && p.method === 'upi' && payTo ? buildUpiUrl({ upiId: payTo, name: to && to.name, amountPaise: p.amountPaise, note: p.note, ref: `EVN${p._id}` }) : null,
   };
 }
 
@@ -67,13 +69,16 @@ async function validateNewPayment(req, data) {
 }
 
 const newPaymentSchema = z.object({ groupId: objectId, toUserId: objectId, amount: rupees, note });
+// payeeUpiId: only when the receiver hasn't added a UPI ID – the payer types the one they know
+const intentSchema = newPaymentSchema.extend({ payeeUpiId: upiId.optional() });
 
 /** POST /api/payments/intent – create a UPI intent (status "initiated"). Nothing is marked paid. */
 const createIntent = asyncHandler(async (req, res) => {
-  const data = parseWith(newPaymentSchema, req.body);
+  const data = parseWith(intentSchema, req.body);
   const recipient = await User.findById(data.toUserId).lean();
   if (!recipient || recipient.status === 'deleted') throw notFound('Recipient not found');
-  if (!recipient.upiId) throw new HttpError(422, `${recipient.name || 'This member'} has not added a UPI ID yet. Use "Mark Paid" for cash, or ask them to add a UPI ID in Profile.`, 'RECIPIENT_NO_UPI');
+  const payTo = recipient.upiId || data.payeeUpiId;
+  if (!payTo) throw new HttpError(422, `${recipient.name || 'This member'} has not added a UPI ID yet. Use "Mark Paid" for cash, or ask them to add a UPI ID in Profile.`, 'RECIPIENT_NO_UPI');
   const { group, amountPaise } = await validateNewPayment(req, data);
   // Abandoned intents (no UTR submitted) to the same person are superseded
   await Payment.updateMany(
@@ -81,25 +86,29 @@ const createIntent = asyncHandler(async (req, res) => {
     { $set: { status: 'cancelled' }, $push: { history: { status: 'cancelled', by: req.user._id, note: 'Superseded by a new payment attempt' } } }
   );
   const p = await Payment.create({
-    group: group._id, from: req.user._id, to: data.toUserId, amountPaise, method: 'upi', note: data.note, upiIdUsed: recipient.upiId,
+    group: group._id, from: req.user._id, to: data.toUserId, amountPaise, method: 'upi', note: data.note, upiIdUsed: payTo,
     status: 'initiated', history: [{ status: 'initiated', by: req.user._id, note: data.note }],
   });
   res.status(201).json({ payment: await serialize(p) });
 });
 
-/** POST /api/payments/:id/submit { utr } – payer submits the UPI transaction reference */
+/**
+ * POST /api/payments/:id/submit { utr? } – payer says "I've paid" after coming back from
+ * Google Pay / PhonePe. The 12-digit UTR is optional; the receiver still confirms before it counts.
+ */
 const submitReference = asyncHandler(async (req, res) => {
-  const { utr } = parseWith(z.object({ utr: UTR }), req.body);
+  const { utr } = parseWith(z.object({ utr: z.union([UTR, z.literal('')]).optional() }), req.body);
+  const set = { status: 'awaiting_confirmation', submittedAt: new Date(), ...(utr ? { utr } : {}) };
   const p = await Payment.findOneAndUpdate(
     { _id: req.params.id, from: req.user._id, status: 'initiated' },
-    { $set: { status: 'awaiting_confirmation', utr, submittedAt: new Date() }, $push: { history: { status: 'awaiting_confirmation', by: req.user._id, note: `UTR ${utr}` } } },
+    { $set: set, $push: { history: { status: 'awaiting_confirmation', by: req.user._id, note: utr ? `UTR ${utr}` : 'Paid in UPI app' } } },
     { new: true }
   );
   if (!p) throw conflict('This payment can no longer be submitted (it may already be awaiting confirmation).', 'INVALID_STATE');
   await notify([p.to], {
     type: 'payment_awaiting_confirmation',
     title: 'Confirm a payment',
-    body: `${req.user.name || 'A member'} says they paid you ${formatINR(p.amountPaise)} via UPI (Ref ${utr}) – "${p.note}". Check your bank app and confirm.`,
+    body: `${req.user.name || 'A member'} says they paid you ${formatINR(p.amountPaise)} via UPI${utr ? ` (Ref ${utr})` : ''}${p.upiIdUsed ? ` to ${p.upiIdUsed}` : ''} – "${p.note}". Check your bank app and confirm.`,
     link: '/balances',
     data: { paymentId: String(p._id) },
   });

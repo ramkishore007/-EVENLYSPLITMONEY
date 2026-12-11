@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { BalanceEdge, Payment } from '../types/api';
-import { isNative, openExternal } from '../services/platform';
+import { isNative, openExternal, platform } from '../services/platform';
+import { UPI_APPS, canOpenUpiApps, upiAppLink } from '../utils/upi';
 import { openCheckout } from '../services/razorpay';
 import { useProviders } from '../hooks/useProviders';
 import { isDemo } from '../services/config';
@@ -28,7 +29,7 @@ import { btnOutline, btnPrimary, btnSecondary, btnSoft, card, cx, pageMain, text
 
 /**
  * TASK VIEW 9: Settle balance via UPI.
- * 1) amount + mandatory note → 2) UPI intent (QR / open UPI app) → 3) submit the 12-digit UTR
+ * 1) amount + mandatory note → 2) UPI intent (open Google Pay / PhonePe / Paytm, or QR) → 3) "I've paid" (UTR optional)
  * → "Awaiting confirmation". The balance changes only when the RECEIVER confirms.
  */
 export default function Settle() {
@@ -163,13 +164,13 @@ export default function Settle() {
 
   const submitUtr = async () => {
     if (!payment || !edge) return;
-    if (!/^\d{12}$/.test(utr)) {
-      setErrors({ utr: 'Enter a valid 12-digit numeric UPI reference ID.' });
+    if (utr && !/^\d{12}$/.test(utr)) {
+      setErrors({ utr: 'A UPI reference has 12 digits. Leave it empty if you don’t have it.' });
       return;
     }
     setBusy(true);
     try {
-      const r = await Payments.submit(payment.id, utr);
+      const r = await Payments.submit(payment.id, utr || undefined);
       setPayment(r.payment);
       bump();
       setDone(true);
@@ -277,16 +278,20 @@ export default function Settle() {
 
       {intentReady && (
         <>
-          {payment.upiUrl && (
-            <a href={payment.upiUrl} className={cx(btnPrimary, 'w-full py-3.5 text-label-lg inline-flex items-center justify-center gap-2')}>
-              <ExternalLink size={18} aria-hidden="true" /> Open UPI app · {inr(payment.amountPaise, { decimals: true })}
-            </a>
+          {payment.upiUrl && canOpenUpiApps(platform, navigator.userAgent) && (
+            <div className="grid grid-cols-2 gap-2" role="group" aria-label="Pay with">
+              {UPI_APPS.map((a) => (
+                <button key={a.id} type="button" onClick={() => openExternal(upiAppLink(payment.upiUrl!, a.id, platform, navigator.userAgent))} className={cx(a.id === 'any' ? btnSecondary : btnPrimary, 'py-3 text-label-md inline-flex items-center justify-center gap-1.5')}>
+                  <ExternalLink size={16} aria-hidden="true" /> {a.label}
+                </button>
+              ))}
+            </div>
           )}
           <div className={cx(card, 'p-4 flex flex-col gap-3')}>
-            <Field label="UPI Reference ID (12-digit UTR)" htmlFor="utr" error={errors.utr} hint="Find it in your UPI app's transaction details after paying.">
+            <Field label="UPI Reference ID (12-digit UTR) · optional" htmlFor="utr" error={errors.utr} hint="Shown in your UPI app after paying. You can leave it empty.">
               <Input id="utr" inputMode="numeric" maxLength={12} value={utr} onChange={(e) => { setUtr(e.target.value.replace(/\D/g, '')); setErrors({}); }} placeholder="e.g., 434298112045" className="font-mono text-mono-md" invalid={!!errors.utr} />
             </Field>
-            <button type="button" disabled={busy} onClick={submitUtr} className={cx(btnSecondary, 'w-full py-3 text-label-md')}>{busy ? 'Submitting…' : 'Submit Payment Reference'}</button>
+            <button type="button" disabled={busy} onClick={submitUtr} className={cx(btnPrimary, 'w-full py-3 text-label-md')}>{busy ? 'Saving…' : 'Yes, I’ve paid'}</button>
             <p className={cx('font-body text-body-sm', textMuted)}>EVENLY never marks a payment as successful on its own – {edge.to.name} confirms receipt before balances change.</p>
           </div>
         </>

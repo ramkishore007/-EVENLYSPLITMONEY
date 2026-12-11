@@ -12,6 +12,7 @@ const PREF_FOR_TYPE = {
   payment_disputed: 'paymentUpdates',
   payment_resolved: 'paymentUpdates',
   reminder: 'paymentReminders',
+  upi_request: 'paymentUpdates',
   chat_message: 'chatMessages',
 };
 

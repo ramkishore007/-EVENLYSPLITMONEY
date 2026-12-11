@@ -1,4 +1,3 @@
-<<<<<<< HEAD
 # EVENLY – Bill Splits & UPI Settlements
 
 A production money-splitting app for India: **sign in with your mobile number and an OTP**, build groups
@@ -97,7 +96,7 @@ Follow **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)**: MongoDB Atlas → Firebase 
 | 5 Profile | `/profile` | Name, photo upload, UPI ID, EN/தமிழ், dark mode, CSV/JSON export, logout, delete account |
 | 6 Add Expense | `/expenses/new`, `/expenses/:id/edit` | Equal / Exact / Percent / Shares, exact reconciliation, Save disabled until valid, date / category / notes, receipt scan + review |
 | 7 Create Group | `/groups/new` | Name validation, type, add by phone or from contacts, invite link + code, Copy, WhatsApp share |
-| 8 Group Detail | `/groups/:id` | Totals, members, per-person balances, expenses, empty state for new groups, invite, pin, chat |
+| 8 Group page | `/groups/:id` | Everything for a group on one page: cover photo + separate group photo (DP), member pictures (tap → profile with UPI ID), and tabs for the **live group chat**, **expenses** (splits, receipts, notes, edit history), **balances** (member-wise, pending payment tracker, confirm/dispute, settlement history, pay by Google Pay / PhonePe / Paytm / any UPI app, friendly or harsh **auto-reminders**) and **members** (add from contacts, invite link, pin, host controls). `?tab=chat\|expenses\|balances\|members` |
 | 9 Payment Gateway | `/settle` | Real scannable UPI QR, `upi://pay` intent, copy UPI ID, 12-digit UTR submission |
 | 10 Reminders | `/reminders` | Recipients = people who actually owe you, frequency, Friendly/Firm tone, live preview, WhatsApp, scheduled in-app reminders |
 | 11 Settlement Summary | `/settlement-summary` | Simplified who-pays-whom (`n → m txns`) and the settlement log |
@@ -119,6 +118,7 @@ Additional screens: Expense detail (`/expenses/:id`), Notifications (`/notificat
 | 8 | Mandatory notes for every payment, settlement and expense | Zod `note` validator and Mongoose `required`. UI shows suggestions and validation |
 | 9 | Optional bill/photo upload (JPG/PNG/PDF, preview, remove, replace) | `AttachmentPicker.jsx`. Backend checks magic bytes and a 5 MB limit, stores files privately, and serves them only through `GET /api/expenses/:id/attachments/:attId` with the privacy check |
 | 10 | Onboarding (6 steps, Next / Back / Skip / Get Started, progress) | `Onboarding.jsx`. Completion is saved on `User.onboardingCompleted`, and the tutorial can be replayed from Help |
+| + | **Auto-reminders** ("not paid in N days"): each person sets, per group, after how many days anyone who owes them is reminded, how often, how many times, and the tone: Friendly, Harsh (firm, never rude) or Friendly → Harsh | `services/reminderPolicy.js` (pure rules, `tests/reminderPolicy.test.js`), `reminderService.runAutoReminders`, `ReminderState`, `GET/PUT /api/groups/:id/auto-reminder`, `components/group/AutoReminderSheet.tsx` |
 | + | **Interactive help tour**: 14 coach-mark steps that spotlight the real Home controls, with Next / Back / **Skip on every step** (also Esc and the arrow keys) and a progress bar | `components/AppTour.jsx`. Starts after the welcome slides for new users. Completion or skip is saved on `User.tourCompleted` (`PATCH /api/users/me/tour`), and the tour can be taken again from Help → *Take the app tour* |
 
 ---
@@ -213,7 +213,3 @@ docs/            API.md · DATABASE.md · DEPLOYMENT.md
 * Uploads: type checked by magic bytes (not the extension), 5 MB limit, random file names, receipts never public
 * Group, expense, payment and chat lookups return **404** to outsiders, so private records aren't even revealed to exist
 * CSV export neutralises spreadsheet formulas
-=======
-# -EVENLYSPLITMONEY
-EVENLY – Smart expense splitting application for Android, iOS and Web.
->>>>>>> c54e0d352053c7a672612cdbe12964147c97eb2c

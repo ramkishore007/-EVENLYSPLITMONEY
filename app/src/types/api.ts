@@ -64,11 +64,18 @@ export interface OtpRequestResult {
   devOtp?: string;
 }
 
+export type CoverPreset = 'Trip' | 'Home' | 'Dining' | 'Office' | 'Other';
+
 export interface GroupCard {
   id: ID;
   name: string;
   type: string;
   coverImageUrl: string | null;
+  /** Group photo (DP) and cover banner; coverPreset = built-in illustration when there's no cover photo */
+  photoUrl?: string | null;
+  coverUrl?: string | null;
+  coverPreset?: CoverPreset | null;
+  memberPreview?: PublicUser[];
   memberCount: number;
   totalSpentPaise: number;
   expenseCount: number;
@@ -92,6 +99,44 @@ export interface Dashboard {
 export interface Member extends PublicUser {
   role: 'host' | 'member';
   isYou: boolean;
+  hasUpi?: boolean;
+}
+
+/** What a group member sees when tapping another member's picture */
+export interface MemberProfile extends PublicUser {
+  userCode: string | null;
+  upiId: string | null;
+  role: 'host' | 'member';
+  isYou: boolean;
+  joinedGroupAt: string | null;
+  sharedGroups: number;
+  netInGroupPaise: number;
+  youOwePaise: number;
+  owesYouPaise: number;
+}
+
+export type AutoReminderTone = 'friendly' | 'firm' | 'escalate';
+export interface AutoReminderRule {
+  enabled: boolean;
+  afterDays: number;
+  frequency: 'daily' | 'every_2_days' | 'weekly';
+  tone: AutoReminderTone;
+  escalateAfter: number;
+  maxReminders: number;
+}
+export interface AutoReminderOverdue {
+  debtor: PublicUser;
+  amountPaise: number;
+  awaitingConfirmationPaise: number;
+  daysUnpaid: number;
+  remindersSent: number;
+  lastSentAt: string | null;
+  nextReminderAt: string | null;
+}
+export interface AutoReminderData {
+  rule: AutoReminderRule;
+  previews?: { friendly: { title: string; body: string }; firm: { title: string; body: string } };
+  overdue: AutoReminderOverdue[];
 }
 
 export interface GroupInfo {
@@ -99,6 +144,10 @@ export interface GroupInfo {
   name: string;
   type: string;
   coverImageUrl?: string | null;
+  /** Group photo (DP) and cover banner are separate images */
+  photoUrl?: string | null;
+  coverUrl?: string | null;
+  coverPreset?: CoverPreset | null;
   inviteCode: string;
   inviteLink: string;
   hostId: ID;

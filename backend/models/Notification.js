@@ -5,6 +5,8 @@ const TYPES = [
   'expense_updated',
   'expense_deleted',
   'group_added',
+  'group_updated',
+  'upi_request',
   'payment_pending',
   'payment_awaiting_confirmation',
   'payment_confirmed',
